@@ -291,6 +291,26 @@ test('refresh resumes the saved running job without POSTing another analysis', a
   assert.ok(!p.requests.some(r=>r.url==='/api/analyze'));
 });
 
+test('perspective errors allow resubmission with a nickname or explicit seat', async () => {
+  const message='无法确认分析视角，请手动选择玩家 ID（0：east；1：south；2：target；3：north）';
+  const p=analyzer({fetch:async url=>url==='/api/analyze'
+    ? response({job_id:jobId}) : response({status:'error',error:message})});
+  p.element('url').value='paipu=record_a48969976';
+  await p.element('start').onclick(); await p.flush();
+  assert.equal(p.element('status').textContent,message);
+  assert.equal(p.element('start').disabled,false);
+  p.element('player-name').value='target';
+  await p.element('start').onclick(); await p.flush();
+  let payload=JSON.parse(p.requests.filter(r=>r.url==='/api/analyze').at(-1).body);
+  assert.equal(payload.player_name,'target');
+  assert.equal(payload.player_id,'auto');
+  p.element('player').value='2';
+  await p.element('start').onclick(); await p.flush();
+  payload=JSON.parse(p.requests.filter(r=>r.url==='/api/analyze').at(-1).body);
+  assert.equal(payload.player_id,'2');
+  assert.equal(p.requests.filter(r=>r.url==='/api/analyze').length,3);
+});
+
 test('URL recovery works when browser storage is unavailable', async () => {
   const fail=()=>{throw new Error('storage unavailable');};
   const p=analyzer({url:`http://127.0.0.1:8765/paipu-analyzer.html?job=${jobId}`,sessionStorage:{getItem:fail,setItem:fail,removeItem:fail}});

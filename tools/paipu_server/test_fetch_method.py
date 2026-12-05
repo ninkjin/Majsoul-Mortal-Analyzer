@@ -107,24 +107,32 @@ class FetchMethodTest(unittest.TestCase):
             source_path.write_text(
                 json.dumps(
                     tensoul_source
-                    or {"ratingc": "PF4", "name": ["a", "b", "c", "d"]}
+                    or {"ratingc": "PF4", "name": ["a", "b", "c", "d"],
+                        "_account_seats": {"18920167": 2, "123": 0}, "_self_account_id": 123}
                 ),
                 encoding="utf-8",
             )
 
         def fake_convert(source_path, mjai_path, player_id):
             calls.append("convert")
+            self.assertEqual(player_id, 2)
             mjai_path.write_text("[]", encoding="utf-8")
+
+        def fake_mapping(mjai, mapped, player, model_name="mortal.pth"):
+            self.assertEqual(player, 2)
+            mapped.write_text("{}", encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as tmp:
             jobs_dir = Path(tmp) / "jobs"
+            current_dir = Path(tmp) / "current"
             with (
                 patch.object(server, "PAIPU_JOBS_DIR", jobs_dir),
+                patch.object(server, "CURRENT_DATA_DIR", current_dir),
                 patch.object(server, "download_with_remote_service", fake_remote),
                 patch.object(server, "download_with_tensoul", fake_tensoul),
                 patch.object(server, "convert_tenhou_to_mjai", fake_convert),
-                patch.object(server, "run_mortal_mapping", lambda mjai, mapped, player, model_name="mortal.pth": mapped.write_text("{}", encoding="utf-8")),
-                patch.object(server, "copy_outputs", lambda *args, **kwargs: None),
+                patch.object(server, "run_mortal_mapping", fake_mapping),
+                patch.object(server, "cleanup_legacy_current_outputs"),
             ):
                 with server.JOBS_LOCK:
                     server.JOBS["job"] = {
@@ -145,6 +153,11 @@ class FetchMethodTest(unittest.TestCase):
                     fetch_method=fetch_method,
                     model_name="custom.pth",
                 )
+                if server.JOBS["job"]["status"] == "done":
+                    config = json.loads((current_dir / "mortal-viewer-config.json").read_text(encoding="utf-8"))
+                    history = json.loads((jobs_dir / "job" / "metadata.json").read_text(encoding="utf-8"))
+                    self.assertEqual(config["player_id"], 2)
+                    self.assertEqual(history["player_id"], 2)
 
         return calls, server.JOBS["job"]
 
@@ -160,6 +173,17 @@ class FetchMethodTest(unittest.TestCase):
 
         self.assertEqual(calls, ["tensoul", "convert"])
         self.assertEqual(job["status"], "done")
+        self.assertEqual(job["player_id"], 2)
+
+    def test_unidentified_perspective_stops_before_conversion_and_analysis(self):
+        calls, job = self.run_job_with_patches(
+            "tensoul", {"ratingc": "PF4", "name": ["east", "south", "west", "north"]},
+        )
+        self.assertEqual(calls, ["tensoul"])
+        self.assertEqual(job["status"], "error")
+        self.assertIn("无法确认分析视角", job["error"])
+        self.assertIn("0：east", job["error"])
+        self.assertIn("3：north", job["error"])
 
     def test_tensoul_three_player_log_stops_before_reviewer_with_clear_message(self):
         calls, job = self.run_job_with_patches(

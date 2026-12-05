@@ -92,20 +92,77 @@ class PlayerDetectTest(unittest.TestCase):
 
             self.assertEqual(resolve_player_id(source, "auto", "", "paipu=with_suffix"), 2)
 
-    def test_defaults_tenhou_source_to_first_player_with_paipu_suffix(self):
+    def test_missing_account_mapping_does_not_silently_select_east(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "game.tenhou.json"
             source.write_text(json.dumps({"name": ["lastkasd", "b", "c", "d"]}), encoding="utf-8")
 
-            self.assertEqual(
+            with self.assertRaisesRegex(ValueError, "手动选择玩家 ID.*0：lastkasd.*3：d"):
                 resolve_player_id(
                     source,
                     "auto",
                     "",
                     "260213-b409422a-54ad-4699-a9fe-23f9ed4c2390_a48969976",
-                ),
-                0,
-            )
+                )
+
+    def resolve(self, data, paipu="", name="", requested="auto"):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.json"
+            source.write_text(json.dumps(data), encoding="utf-8")
+            return resolve_player_id(source, requested, name, paipu)
+
+    def test_link_suffix_no_longer_bypasses_nickname_fallback(self):
+        self.assertEqual(self.resolve(
+            {"name": ["a", "b", "target", "d"]},
+            "record_a48969976", "target",
+        ), 2)
+
+    def test_link_owner_wins_over_fetching_account_for_every_seat(self):
+        for seat in range(4):
+            with self.subTest(seat=seat):
+                self.assertEqual(self.resolve({
+                    "_account_seats": {"18920167": seat, "123": (seat + 1) % 4},
+                    "_self_account_id": 123,
+                }, "record_a48969976"), seat)
+
+    def test_self_account_is_only_used_when_link_has_no_target(self):
+        data = {"_account_seats": {"123": 3}, "_self_account_id": 123,
+                "name": ["a", "b", "c", "self"]}
+        self.assertEqual(self.resolve(data), 3)
+        with self.assertRaisesRegex(ValueError, "无法确认"):
+            self.resolve(data, "record_a48969976")
+        data["_self_account_id"] = 456
+        with self.assertRaisesRegex(ValueError, "无法确认"):
+            self.resolve(data)
+
+    def test_manual_seat_overrides_remote_and_local_metadata(self):
+        for seat in range(4):
+            self.assertEqual(self.resolve({"_target_actor": (seat + 1) % 4},
+                                          requested=str(seat)), seat)
+
+    def test_remote_target_and_unique_nickname_behavior_are_preserved(self):
+        for seat in range(4):
+            self.assertEqual(self.resolve({"_target_actor": seat}), seat)
+        self.assertEqual(self.resolve({"name": ["a", "TARGET", "target two", "d"]},
+                                      name="target"), 1)
+        self.assertEqual(self.resolve({"name": ["a", "b", "c", "my target"]},
+                                      name="target"), 3)
+
+    def test_ambiguous_nicknames_require_manual_selection(self):
+        for names in (["a", "same", "same", "d"],
+                      ["a", "same one", "same two", "d"]):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "多个玩家"):
+                self.resolve({"name": names}, name="same")
+
+    def test_invalid_or_conflicting_account_seats_are_not_guessed(self):
+        for seat in (-1, 4, True, "2", None):
+            with self.subTest(seat=seat), self.assertRaisesRegex(ValueError, "无法确认"):
+                self.resolve({"_account_seats": {"18920167": seat},
+                              "name": ["a", "b", "c", "d"]}, "record_a48969976")
+        with self.assertRaisesRegex(ValueError, "无法确认"):
+            self.resolve({"_account_seats": {"18920167": 2},
+                          "Game": {"accounts": [{"accountId": 18920167, "seat": 1}]}},
+                         "record_a48969976")
 
     def test_manual_player_id_still_works(self):
         self.assertEqual(resolve_player_id(Path("missing.json"), "3", ""), 3)

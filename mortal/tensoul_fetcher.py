@@ -399,6 +399,7 @@ class LocalFetcher:
             check_response(response, "登录雀魂")
             if not response.account_id and not response.access_token:
                 raise TensoulFetchError("登录雀魂", "雀魂未返回有效登录结果，请检查账号登录方式。")
+            login_account_id = response.account_id
             check_response(await asyncio.wait_for(lobby.login_beat(
                 pb.ReqLoginBeat(contract=LOGIN_BEAT_CONTRACT),
             ), timeout=RPC_TIMEOUT), "确认登录")
@@ -416,7 +417,27 @@ class LocalFetcher:
             if not response.data:
                 raise TensoulFetchError("获取牌谱", "雀魂没有返回牌谱数据。")
             self.progress("使用 tensoul 转换牌谱", 42)
-            return MajsoulPaipuDownloader()._handle_game_record(response)
+            log = MajsoulPaipuDownloader()._handle_game_record(response)
+            # Tenhou6 discards account IDs. Preserve the seat mapping in our own
+            # output, without patching tensoul or changing its private API.
+            seats = {}
+            ambiguous = set()
+            for account in response.head.accounts:
+                if account.account_id <= 0 or account.seat not in (0, 1, 2, 3):
+                    continue
+                key = str(account.account_id)
+                if key in seats and seats[key] != account.seat:
+                    ambiguous.add(key)
+                seats[key] = account.seat
+            for key in ambiguous:
+                seats.pop(key, None)
+            if seats:
+                log["_account_seats"] = seats
+                # Only use the fetching account as a fallback when the link has
+                # no target; a shared replay may belong to a different player.
+                if str(login_account_id) in seats:
+                    log["_self_account_id"] = login_account_id
+            return log
 
     async def fetch(self, record_uuid, username, password):
         try:

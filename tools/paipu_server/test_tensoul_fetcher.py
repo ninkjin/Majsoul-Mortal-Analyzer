@@ -123,6 +123,42 @@ class LocalTensoulTest(unittest.IsolatedAsyncioTestCase):
         lobby.login_beat.assert_awaited_once()
         lobby.login_success.assert_awaited_once()
 
+    async def test_download_preserves_participant_ids_and_seats_without_login_secrets(self):
+        for target_seat in range(4):
+            with self.subTest(target_seat=target_seat), tempfile.TemporaryDirectory() as tmp:
+                lobby = self.lobby()
+                lobby.login.return_value.access_token = "test-only-token"
+                record = lobby.fetch_game_record.return_value
+                record.head.accounts.add(account_id=18920167, seat=target_seat, nickname="target")
+                record.head.accounts.add(account_id=123, seat=(target_seat + 1) % 4, nickname="self")
+                client = self.client(lobby)
+                output = Path(tmp) / "source.json"
+                with (patch.object(fetcher, "LocalFetcher", return_value=client),
+                      patch.object(fetcher.aiohttp, "ClientSession", return_value=FakeSession()),
+                      patch.object(fetcher.MajsoulPaipuDownloader, "_handle_game_record",
+                                   return_value={"log": [], "name": ["a", "b", "c", "d"]})):
+                    await fetcher.download("record", output, "test-only-account", "test-only-password")
+                contents = output.read_text(encoding="utf-8")
+                data = json.loads(contents)
+                self.assertEqual(data["_account_seats"],
+                                 {"18920167": target_seat, "123": (target_seat + 1) % 4})
+                self.assertEqual(data["_self_account_id"], 123)
+                for secret in ("test-only-token", "test-only-account", "test-only-password"):
+                    self.assertNotIn(secret, contents)
+                self.assertEqual(list(Path(tmp).glob(".*.tmp")), [])
+
+    async def test_spectator_login_and_ambiguous_or_invalid_participants_are_not_used(self):
+        lobby = self.lobby()
+        record = lobby.fetch_game_record.return_value
+        for account_id, seat in ((18920167, 2), (0, 0), (456, 4), (789, 1), (789, 3)):
+            record.head.accounts.add(account_id=account_id, seat=seat)
+        with (patch.object(fetcher.aiohttp, "ClientSession", return_value=FakeSession()),
+              patch.object(fetcher.MajsoulPaipuDownloader, "_handle_game_record",
+                           return_value={"log": []})):
+            data = await self.client(lobby).fetch("record", "account", "password")
+        self.assertEqual(data["_account_seats"], {"18920167": 2})
+        self.assertNotIn("_self_account_id", data)
+
     def manifest_environment(self, asset=None, bundle_name="version_bundle.majset"):
         row = asset or {"assetPath": "MyAssets/docs_version/version.json", "ownerBundleIndex": 0}
         tree = {"assetInfos": [row], "bundleInfos": [{"name": bundle_name}]}

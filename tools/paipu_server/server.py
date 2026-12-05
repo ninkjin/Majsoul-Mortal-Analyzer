@@ -269,22 +269,30 @@ def resolve_player_id(source_path, requested_player_id, player_name="", paipu=""
         seat = player_seat_by_account_id(source_data, account_id)
         if seat is not None:
             return seat
-        if tenhou_source_has_player_names(source_data):
-            return 0
-
-    target = str(player_name or "").strip()
-    if not target:
-        raise ValueError("无法从分享链接识别默认视角，请手动选择玩家 ID")
+    else:
+        self_account_id = source_data.get("_self_account_id")
+        if type(self_account_id) is int and self_account_id > 0:
+            seat = player_seat_by_account_id(source_data, self_account_id)
+            if seat is not None:
+                return seat
 
     names = player_names_from_source(source_data)
+    choices = "；".join(f"{seat}：{name}" for seat, name in enumerate(names))
+    selection_hint = f"请手动选择玩家 ID（{choices}）"
+    target = str(player_name or "").strip()
+    if not target:
+        raise ValueError(f"无法确认分析视角，{selection_hint}，或填写备用玩家昵称")
+
     lowered = target.casefold()
-    for seat, name in enumerate(names):
-        if str(name).strip().casefold() == lowered:
-            return seat
-    for seat, name in enumerate(names):
-        if lowered in str(name).strip().casefold():
-            return seat
-    raise ValueError(f"没有在牌谱玩家里找到昵称：{target}")
+    normalized = [str(name).strip().casefold() for name in names]
+    matches = [seat for seat, name in enumerate(normalized) if name == lowered]
+    if not matches:
+        matches = [seat for seat, name in enumerate(normalized) if lowered in name]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ValueError(f"昵称匹配到多个玩家，{selection_hint}")
+    raise ValueError(f"没有在牌谱玩家里找到昵称：{target}，{selection_hint}")
 
 
 def load_source_data(source):
@@ -312,18 +320,23 @@ def reject_unsupported_three_player(source):
         raise UnsupportedThreePlayerError(THREE_PLAYER_UNSUPPORTED_MESSAGE)
 
 
-def tenhou_source_has_player_names(source):
-    data = load_source_data(source)
-    names = data.get("name") or []
-    return len(names) >= 4
-
-
 def player_seat_by_account_id(source, account_id):
     data = load_source_data(source)
+    seats = set()
+    mapping = data.get("_account_seats")
+    if isinstance(mapping, dict):
+        seat = mapping.get(str(account_id))
+        if type(seat) is int and seat in (0, 1, 2, 3):
+            seats.add(seat)
     for account in data.get("Game", {}).get("accounts", []):
-        if int(account.get("accountId", -1)) == int(account_id):
-            return int(account.get("seat", 0))
-    return None
+        try:
+            matches = int(account.get("accountId", -1)) == int(account_id)
+            seat = account.get("seat", 0)
+            if matches and type(seat) is int and seat in (0, 1, 2, 3):
+                seats.add(seat)
+        except (TypeError, ValueError):
+            continue
+    return next(iter(seats)) if len(seats) == 1 else None
 
 
 def player_names_from_source(source):
@@ -842,6 +855,10 @@ ANALYZER_HTML = """<!doctype html>
         </label>
         <button id="start">开始分析</button>
       </div>
+      <label>
+        备用玩家昵称（自动识别失败时填写）
+        <input id="player-name" maxlength="120" placeholder="填写牌谱中的玩家昵称，或在上方手动选择玩家 ID">
+      </label>
       <div class="bar" id="progress" role="progressbar" aria-label="分析进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill" id="fill"></div></div>
       <div class="status" id="status" role="status">等待输入链接。</div>
       <div class="row">
@@ -1224,6 +1241,7 @@ ANALYZER_HTML = """<!doctype html>
             fetch_method: fetchModeSelect.value,
             model_name: modelSelect.value,
             player_id: playerSelect.value,
+            player_name: document.getElementById('player-name').value,
             username: document.getElementById('username').value,
             password: document.getElementById('password').value,
           }),
